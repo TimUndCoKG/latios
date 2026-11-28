@@ -24,6 +24,9 @@ func main() {
 	log.Println("[CONFIG] Loading configuration...")
 	config.LoadConfig()
 
+	log.Println("[TAPU] Loading Tapu OIDC configuration...")
+	handler.LoadTapuConfig()
+
 	log.Println("[DB] Initializing database...")
 	db.InitDB()
 
