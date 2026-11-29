@@ -23,6 +23,8 @@ func RegisterApiHandlers(router *http.ServeMux) {
 	// Define your API routes here
 	apiRoutes := map[string]http.Handler{
 		"/latios-api/health":        http.HandlerFunc(HealthCheckHandler),
+		"/latios-api/login":         loginLimiter.RateLimitMiddleware(http.HandlerFunc(LoginHandler)),
+		"/latios-api/auth/mode":     http.HandlerFunc(AuthModeHandler),
 		"/latios-api/auth/login":    loginLimiter.RateLimitMiddleware(http.HandlerFunc(TapuLoginHandler)),
 		"/latios-api/auth/callback": loginLimiter.RateLimitMiddleware(http.HandlerFunc(TapuCallbackHandler)),
 		"/latios-api/auth/logout":   http.HandlerFunc(TapuLogoutHandler),

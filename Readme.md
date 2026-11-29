@@ -4,19 +4,41 @@ All routes are stored in a postgres database that is displayed next to it.
 
 Latios can only redirect to services that are available in the docker network "latios-network"
 
-#### Authentication (Tapu)
+#### Authentication
 
-Latios authenticates its admin UI (`/latios`) and API (`/latios-api`) via [Tapu](https://github.com/timsgarage/tapu) using OAuth 2.0 Authorization Code + PKCE. Local username/password login has been removed.
+Latios supports two auth modes, selected automatically at startup — it works
+with or without Tapu:
 
-Setup:
-1. In the Tapu admin UI, create a **service audience** (e.g. `latios`) and an **OAuth client** (e.g. `latios`) with redirect URI `https://<your-latios-domain>/latios-api/auth/callback`. Use a confidential client if you set `TAPU_CLIENT_SECRET`, otherwise a public client (PKCE only).
-2. Configure latios via environment variables:
-   - `TAPU_ISSUER_URL` — e.g. `https://auth.example.com`
-   - `TAPU_CLIENT_ID` — the client ID from step 1
-   - `TAPU_CLIENT_SECRET` — optional, for confidential clients
-   - `TAPU_AUDIENCE` — the audience from step 1
-   - `TAPU_REDIRECT_URI` — optional, defaults to `https://<DOMAIN>/latios-api/auth/callback`
-3. For local development without a Tapu instance, set `TAPU_DEV_MODE=true` (refused when `ENVIRONMENT=live`).
+- **Local mode** (default when `TAPU_ISSUER_URL` is not set): classic
+  username/password login (`POST /latios-api/login`, HS256 session cookie,
+  `LATIOS_SECRET_KEY`). A base `admin` user with a random password is created
+  on first boot and printed to the logs. Use this to run latios standalone.
+- **Tapu mode** (`TAPU_ISSUER_URL` set): OAuth 2.0 Authorization Code + PKCE
+  against [Tapu](https://github.com/timsgarage/tapu); access tokens are
+  verified per-request against the Tapu JWKS. Required env:
+  `TAPU_ISSUER_URL`, `TAPU_CLIENT_ID`, `TAPU_AUDIENCE`; optional:
+  `TAPU_CLIENT_SECRET` (confidential client), `TAPU_REDIRECT_URI`
+  (defaults to `https://<DOMAIN>/latios-api/auth/callback`).
+- **Dev mode**: `TAPU_DEV_MODE=true` accepts any token for local development
+  (refused when `ENVIRONMENT=live`).
+
+The login page (`/latios/login`) automatically shows the right flow based on
+`GET /latios-api/auth/mode`.
+
+#### Running Tapu and Latios on the same host (bootstrap)
+
+Tapu has its own local login and admin UI, so there is no circular dependency:
+
+1. Add a route in latios for your tapu host (e.g. `auth.example.com` →
+   tapu container) with **`enforce_auth = false`** — tapu's own login
+   protects its admin UI, so it stays reachable through the proxy without
+   latios auth.
+2. Open `https://auth.example.com/admin`, log in with tapu's local admin,
+   and create the `latios` **audience** and **client** (redirect URI
+   `https://<latios-domain>/latios-api/auth/callback`).
+3. Set the `TAPU_*` env vars on latios and restart — latios switches to
+   tapu mode. Optionally set `enforce_auth = true` on the tapu route
+   afterwards if you want latios auth in front of tapu too.
 
 #### Useful comamnds
 1. docker pull ghcr.io/timundcokg/latios

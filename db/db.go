@@ -1,11 +1,15 @@
 package db
 
 import (
+	"crypto/rand"
+	"encoding/base64"
 	"fmt"
 	"log"
 	"os"
+	"strings"
 	"sync"
 
+	"golang.org/x/crypto/bcrypt"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	gormLogger "gorm.io/gorm/logger"
@@ -41,9 +45,19 @@ func InitDB() {
 	err = Client.AutoMigrate(
 		&Route{},
 		&RequestLog{},
+		&User{},
 	)
 	if err != nil {
 		log.Fatalf("failed to migrate: %v", err)
+	}
+
+	// In local auth mode (no Tapu configured) seed a base admin user so the
+	// password login is usable out of the box.
+	if isLocalAuthMode() {
+		err = ensureBaseUser()
+		if err != nil {
+			log.Fatalf("failed to ensure base admin user: %v", err)
+		}
 	}
 
 	err = loadRoutesIntoMemory()
@@ -66,6 +80,50 @@ func loadRoutesIntoMemory() error {
 	for _, route := range RouteList {
 		MemoryRoutes[route.Domain] = route
 	}
+	return nil
+}
+
+// isLocalAuthMode reports whether latios runs without Tapu (standalone mode).
+func isLocalAuthMode() bool {
+	return os.Getenv("TAPU_ISSUER_URL") == "" &&
+		!strings.EqualFold(os.Getenv("TAPU_DEV_MODE"), "true")
+}
+
+func ensureBaseUser() error {
+	var userCount int64
+	err := Client.Model(&User{}).Count(&userCount).Error
+	if err != nil {
+		return err
+	}
+
+	if userCount == 0 {
+		log.Printf("[AUTH] Creating admin user")
+
+		bytes := make([]byte, 16)
+		rand.Read(bytes)
+		password := base64.StdEncoding.EncodeToString(bytes)
+
+		hashedPassword, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+		if err != nil {
+			return err
+		}
+
+		user := User{
+			Username: "admin",
+			Password: string(hashedPassword),
+		}
+
+		if err := Client.Create(&user).Error; err != nil {
+			return err
+		}
+
+		log.Println("######################################")
+		log.Printf("[AUTH] Base user created")
+		log.Printf("[AUTH] Username: admin")
+		log.Printf("[AUTH] Password: %s", password)
+		log.Println("######################################")
+	}
+
 	return nil
 }
 
