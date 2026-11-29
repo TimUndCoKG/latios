@@ -12,9 +12,16 @@ services:
       DB_NAME: latios
       DB_PORT: 5432
       CF_API_TOKEN: test_string
-      LATIOS_SECRET_KEY: example_key
       DOMAIN: timsalokat.local
       ENVIRONMENT: dev
+      # Tapu OIDC login (see Readme). For local dev you can instead set
+      # TAPU_DEV_MODE: "true" to skip a real Tapu instance.
+      TAPU_ISSUER_URL: https://auth.example.com
+      TAPU_CLIENT_ID: latios
+      TAPU_CLIENT_SECRET: ""        # empty = public client (PKCE only)
+      TAPU_AUDIENCE: latios
+      # TAPU_REDIRECT_URI: https://timsalokat.local/latios-api/auth/callback
+      # TAPU_DEV_MODE: "true"
     ports:
       - "80:80"
       - "443:443"

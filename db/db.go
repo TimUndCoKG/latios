@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"strings"
 	"sync"
 
 	"golang.org/x/crypto/bcrypt"
@@ -50,9 +51,13 @@ func InitDB() {
 		log.Fatalf("failed to migrate: %v", err)
 	}
 
-	err = ensureBaseUser()
-	if err != nil {
-		log.Fatalf("failed to ensure base admin user: %v", err)
+	// In local auth mode (no Tapu configured) seed a base admin user so the
+	// password login is usable out of the box.
+	if isLocalAuthMode() {
+		err = ensureBaseUser()
+		if err != nil {
+			log.Fatalf("failed to ensure base admin user: %v", err)
+		}
 	}
 
 	err = loadRoutesIntoMemory()
@@ -78,11 +83,10 @@ func loadRoutesIntoMemory() error {
 	return nil
 }
 
-func getEnv(key, fallback string) string {
-	if val := os.Getenv(key); val != "" {
-		return val
-	}
-	return fallback
+// isLocalAuthMode reports whether latios runs without Tapu (standalone mode).
+func isLocalAuthMode() bool {
+	return os.Getenv("TAPU_ISSUER_URL") == "" &&
+		!strings.EqualFold(os.Getenv("TAPU_DEV_MODE"), "true")
 }
 
 func ensureBaseUser() error {
@@ -101,7 +105,6 @@ func ensureBaseUser() error {
 
 		hashedPassword, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 		if err != nil {
-			log.Fatalf("Failed to hash password: %v", err)
 			return err
 		}
 
@@ -111,7 +114,6 @@ func ensureBaseUser() error {
 		}
 
 		if err := Client.Create(&user).Error; err != nil {
-			log.Fatalf("Failed to create base user: %v", err)
 			return err
 		}
 
@@ -123,7 +125,13 @@ func ensureBaseUser() error {
 	}
 
 	return nil
+}
 
+func getEnv(key, fallback string) string {
+	if val := os.Getenv(key); val != "" {
+		return val
+	}
+	return fallback
 }
 
 func GetRoute(domain string) (Route, error) {

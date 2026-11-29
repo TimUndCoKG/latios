@@ -1,7 +1,6 @@
 package handler
 
 import (
-	_ "embed"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -19,15 +18,10 @@ import (
 var authCookieName = "latios_auth"
 var jwtKey = []byte(os.Getenv("LATIOS_SECRET_KEY"))
 
-type Claims struct {
+// legacyClaims are the claims of the local-mode HS256 session token.
+type legacyClaims struct {
 	Username string `json:"username"`
 	jwt.RegisteredClaims
-}
-
-type LoginRequest struct {
-	Username string `json:"username"`
-	Password string `json:"password"`
-	Redirect string `json:"redirect"`
 }
 
 // Simple check if route requires security
@@ -39,34 +33,62 @@ func routeRequiresAuth(host string) bool {
 	return route.EnforceAuth
 }
 
+// verifyTokenStd validates the session token according to the active auth mode.
+func verifyTokenStd(r *http.Request, rawToken string) (any, error) {
+	switch tapuCfg.Mode {
+	case AuthModeTapu, AuthModeDev:
+		return verifyTapuToken(r.Context(), rawToken)
+	default:
+		return verifyLegacyToken(rawToken)
+	}
+}
+
+// verifyLegacyToken validates a local-mode HS256 session token.
+func verifyLegacyToken(rawToken string) (*legacyClaims, error) {
+	if len(jwtKey) == 0 {
+		return nil, fmt.Errorf("LATIOS_SECRET_KEY is not set")
+	}
+	claims := &legacyClaims{}
+	token, err := jwt.ParseWithClaims(rawToken, claims, func(t *jwt.Token) (interface{}, error) {
+		if t.Method != jwt.SigningMethodHS256 {
+			return nil, fmt.Errorf("unexpected signing method: %v", t.Header["alg"])
+		}
+		return jwtKey, nil
+	})
+	if err != nil || !token.Valid {
+		return nil, fmt.Errorf("invalid token: %w", err)
+	}
+	return claims, nil
+}
+
 func validateCredentials(username, password string) bool {
 	var user db.User
 	if err := db.Client.Where("username = ?", username).First(&user).Error; err != nil {
 		return false
 	}
-	err := bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(password))
-	return err == nil
+	return bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(password)) == nil
 }
 
-func generateToken(username string) (string, error) {
-	exporationTime := time.Now().Add(24 * time.Hour)
-	claims := &Claims{
+func generateLegacyToken(username string) (string, error) {
+	claims := &legacyClaims{
 		Username: username,
 		RegisteredClaims: jwt.RegisteredClaims{
-			ExpiresAt: jwt.NewNumericDate(exporationTime),
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(24 * time.Hour)),
 		},
 	}
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	return token.SignedString(jwtKey)
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(jwtKey)
 }
 
-// Middleware to check authentication and redirect to login if needed
+// AuthMiddleware checks for a valid session token (HttpOnly cookie or Bearer
+// header) using the active auth mode, and redirects browsers to the login
+// page if missing.
 func AuthMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 
-		// If the path is the login page or the healthcheck, skip auth
+		// Login flow endpoints, static assets and the healthcheck skip auth
 		if strings.HasPrefix(r.URL.Path, "/latios/assets/") ||
 			r.URL.Path == "/latios/login" ||
+			strings.HasPrefix(r.URL.Path, "/latios-api/auth/") ||
 			r.URL.Path == "/latios-api/login" ||
 			r.URL.Path == "/latios-api/health" {
 			next.ServeHTTP(w, r)
@@ -81,90 +103,74 @@ func AuthMiddleware(next http.Handler) http.Handler {
 			return
 		}
 
-		tokenString := ""
-		if cookie, err := r.Cookie(authCookieName); err == nil {
-			tokenString = cookie.Value
-		} else {
-			header := r.Header.Get("Authorization")
-			if strings.HasPrefix(header, "Bearer ") {
-				tokenString = strings.TrimPrefix(header, "Bearer ")
-			}
-		}
-
-		claims := &Claims{}
-		token, err := jwt.ParseWithClaims(tokenString, claims, func(t *jwt.Token) (interface{}, error) {
-			return jwtKey, nil
-		})
-
-		if err != nil || !token.Valid {
+		claims, err := verifyTokenStd(r, bearerOrCookieToken(r))
+		if err != nil {
+			log.Printf("[AUTH] Token verification failed: %v", err)
 			if r.Method == http.MethodGet && !strings.HasPrefix(r.URL.Path, "/latios-api/") {
 				loginURL := fmt.Sprintf("/latios/login?redirect=%s", url.QueryEscape(r.URL.String()))
 				http.Redirect(w, r, loginURL, http.StatusFound)
 			} else {
-				http.Error(w, "Unatuhorized", http.StatusUnauthorized)
+				http.Error(w, "Unauthorized", http.StatusUnauthorized)
 			}
 			return
 		}
 
-		log.Printf("[AUTH] Authenticated user, proceeding")
+		log.Printf("[AUTH] Authenticated (%s mode), proceeding", tapuCfg.Mode)
+		_ = claims
 		next.ServeHTTP(w, r)
 
 	})
 }
 
-// Handle the login page GET and POST
-func LoginHandler(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-
-	// Try to login user via username and password
-	case http.MethodPost:
-		var req LoginRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			log.Printf("[AUTH] Error decoding login json: %v", err)
-			http.Error(w, "Bad request", http.StatusBadRequest)
-			return
-		}
-
-		username := req.Username
-		password := req.Password
-		redirect := req.Redirect
-
-		isSecure := r.TLS != nil
-
-		if validateCredentials(username, password) {
-			// Set cookie
-			token, err := generateToken(username)
-			if err != nil {
-				log.Printf("[AUTH] Couldnt create token for user: %s", username)
-				gotoLogin(w, r)
-			}
-
-			http.SetCookie(w, &http.Cookie{
-				Name:     authCookieName,
-				Value:    token,
-				Path:     "/",
-				HttpOnly: true,
-				Secure:   isSecure,
-				Expires:  time.Now().Add(24 * time.Hour),
-				SameSite: http.SameSiteLaxMode, // prevents csrf attacks (not sure if this option doesnt deny my sso)
-			})
-
-			log.Printf("[AUTH] User %s logged in successfully, redirecting to %s", username, redirect)
-			if redirect == "" {
-				redirect = "/"
-			}
-			http.Redirect(w, r, redirect, http.StatusFound)
-
-		} else {
-			log.Printf("[AUTH] Invalid credentials for user: %s", username)
-			http.Error(w, "Invalid credentials", http.StatusUnauthorized)
-		}
-	default:
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-	}
+// LoginRequest is the body of the local-mode login endpoint.
+type LoginRequest struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+	Redirect string `json:"redirect"`
 }
 
-func gotoLogin(w http.ResponseWriter, r *http.Request) {
-	loginURL := fmt.Sprintf("/latios/login?redirect=%s", url.QueryEscape(r.URL.String()))
-	http.Redirect(w, r, loginURL, http.StatusFound)
+// LoginHandler handles local-mode username/password login.
+// POST /latios-api/login — in tapu mode it redirects to the OIDC flow instead.
+func LoginHandler(w http.ResponseWriter, r *http.Request) {
+	if tapuCfg.Mode == AuthModeTapu {
+		http.Redirect(w, r, "/latios-api/auth/login?redirect="+url.QueryEscape(sanitizeRedirect(r.URL.Query().Get("redirect"))), http.StatusFound)
+		return
+	}
+
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req LoginRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "Bad request", http.StatusBadRequest)
+		return
+	}
+
+	if !validateCredentials(req.Username, req.Password) {
+		log.Printf("[AUTH] Invalid credentials for user: %s", req.Username)
+		http.Error(w, "Invalid credentials", http.StatusUnauthorized)
+		return
+	}
+
+	token, err := generateLegacyToken(req.Username)
+	if err != nil {
+		http.Error(w, "Internal error", http.StatusInternalServerError)
+		return
+	}
+
+	redirect := sanitizeRedirect(req.Redirect)
+	http.SetCookie(w, &http.Cookie{
+		Name:     authCookieName,
+		Value:    token,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   r.TLS != nil,
+		Expires:  time.Now().Add(24 * time.Hour),
+		SameSite: http.SameSiteLaxMode,
+	})
+
+	log.Printf("[AUTH] User %s logged in successfully, redirecting to %s", req.Username, redirect)
+	http.Redirect(w, r, redirect, http.StatusFound)
 }
