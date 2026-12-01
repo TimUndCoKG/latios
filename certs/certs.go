@@ -38,6 +38,9 @@ func SetupTLSConfig() *tls.Config {
 	err := cfg.ManageSync(context.Background(), []string{
 		domain,
 		"*." + domain,
+		// Wildcard for per-project API hosts (api.<project>.<domain>),
+		// e.g. api.documents.timsalokat.dev.
+		"*.api." + domain,
 	})
 	if err != nil {
 		log.Fatalf("[CERTS] Failed to manage certificates: %v", err)
